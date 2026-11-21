@@ -217,6 +217,15 @@ function renderSubscriptions() {
     } else {
       reverseButton.classList.add('hidden');
     }
+    const shortsButton = clone.querySelector('.shorts');
+    const shortsIncluded = subscription.includeShorts !== false;
+    shortsButton.classList.toggle('active', shortsIncluded);
+    shortsButton.title = shortsIncluded
+      ? 'Shorts are opened (click to skip them)'
+      : 'Shorts are skipped (click to open them)';
+    shortsButton.addEventListener('click', async () => {
+      await toggleShorts(subscription);
+    });
     list.appendChild(clone);
   });
 }
@@ -384,6 +393,27 @@ async function toggleReverse(subscription) {
   }
 }
 
+async function toggleShorts(subscription) {
+  try {
+    const response = await api.runtime.sendMessage({
+      type: 'toggle-shorts',
+      details: { type: subscription.type, id: subscription.id }
+    });
+    if (response && response.ok) {
+      const updated = response.result.subscription;
+      const subscriptionKey = updated.key || makeKey(updated.type, updated.id);
+      updated.key = subscriptionKey;
+      state.subscriptions[subscriptionKey] = updated;
+      renderSubscriptions();
+      showStatus(`${updated.name}: shorts ${updated.includeShorts !== false ? 'opened' : 'skipped'}`);
+    } else if (response && !response.ok) {
+      throw new Error(response.error);
+    }
+  } catch (error) {
+    showStatus(error.message || 'Action failed', { error: true, persist: true });
+  }
+}
+
 async function runManualCheck() {
   try {
     showStatus('Checking for new videos…');
@@ -413,6 +443,9 @@ function buildMeta(subscription) {
   parts.push(subscription.type === 'channel' ? 'Channel' : 'Playlist');
   if (subscription.type === 'playlist' && subscription.reverse) {
     parts.push('reversed order');
+  }
+  if (subscription.includeShorts === false) {
+    parts.push('no shorts');
   }
   if (subscription.latestVideoPublishedAt) {
     const relPublished = formatRelative(subscription.latestVideoPublishedAt);

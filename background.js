@@ -89,9 +89,12 @@ async function fetchFeed(subscription) {
         const idNode = entry.querySelector('yt\\:videoId, videoId');
         const titleNode = entry.querySelector('title');
         const publishedNode = entry.querySelector('published');
+        const linkNode = entry.querySelector('link[rel="alternate"]') || entry.querySelector('link');
         const videoId = idNode ? idNode.textContent : null;
+        const link = linkNode ? linkNode.getAttribute('href') || '' : '';
         return {
             id: videoId,
+            isShort: /\/shorts\//.test(link),
             title: titleNode ? titleNode.textContent : '',
             publishedAt: publishedNode ? publishedNode.textContent : null,
             url: videoId ? `https://www.youtube.com/watch?v=${videoId}` : null
@@ -124,6 +127,23 @@ async function fetchFeed(subscription) {
     return {videos, name, owner};
 }
 
+function includesShorts(subscription) {
+    return subscription.includeShorts !== false;
+}
+
+async function isShortVideo(video) {
+    if (video.isShort) {
+        return true;
+    }
+    try {
+        // YouTube redirects /shorts/<id> to /watch?v=<id> when the video is not a short.
+        const response = await fetch(`https://www.youtube.com/shorts/${video.id}`, {method: 'HEAD'});
+        return response.ok && /\/shorts\//.test(new URL(response.url).pathname);
+    } catch (error) {
+        return false;
+    }
+}
+
 async function checkSubscriptionForUpdates(subscription, actionSource) {
     const {videos, name, owner} = await fetchFeed(subscription);
     const latestPublishedAt = videos.length ? videos[0].publishedAt : subscription.latestVideoPublishedAt || null;
@@ -141,8 +161,12 @@ async function checkSubscriptionForUpdates(subscription, actionSource) {
     }
 
     let toOpen = fresh;
+    if (!includesShorts(subscription)) {
+        const shortFlags = await Promise.all(fresh.map((video) => isShortVideo(video)));
+        toOpen = fresh.filter((video, index) => !shortFlags[index]);
+    }
     if (subscription.reverse && subscription.type === 'playlist') {
-        toOpen = [...fresh].reverse();
+        toOpen = [...toOpen].reverse();
     }
 
     const opened = [];
@@ -410,6 +434,7 @@ async function subscribe(details) {
             channelName,
             lastVideoIds,
             reverse: Boolean(details.reverse) && details.type === 'playlist',
+            includeShorts: details.includeShorts !== false,
             lastCheckedAt: Date.now(),
             latestVideoPublishedAt: feed.videos.length ? feed.videos[0].publishedAt : null
         };
@@ -467,6 +492,17 @@ api.runtime.onMessage.addListener((message, sender, sendResponse) => {
                     throw new Error('Abonnement introuvable ou non playlist');
                 }
                 current.reverse = !current.reverse;
+                await saveSubscriptions(subscriptions);
+                return {subscription: current};
+            }
+            case 'toggle-shorts': {
+                const subscriptions = await getSubscriptions();
+                const key = makeKey(message.details.type, message.details.id);
+                const current = subscriptions[key];
+                if (!current) {
+                    throw new Error('Abonnement introuvable');
+                }
+                current.includeShorts = !includesShorts(current);
                 await saveSubscriptions(subscriptions);
                 return {subscription: current};
             }

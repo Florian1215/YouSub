@@ -192,6 +192,18 @@ header button {
   color: #0b3d91;
 }
 
+.subscription-actions .shorts {
+  font-size: 11px;
+  color: #999;
+  text-decoration: line-through;
+}
+
+.subscription-actions .shorts.active {
+  background: #ffe3e1;
+  color: #c4302b;
+  text-decoration: none;
+}
+
 .subscription-actions button:hover {
   background: #e3e3e7;
 }
