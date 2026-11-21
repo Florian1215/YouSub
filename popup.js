@@ -85,6 +85,11 @@ async function loadContext() {
     const tab = tabs[0];
     state.tabId = tab.id;
     state.tabUrl = tab.url;
+    const twitchLogin = getTwitchLoginFromUrl(tab.url);
+    if (twitchLogin) {
+      state.context = { pageType: 'twitch', twitch: { login: twitchLogin } };
+      return;
+    }
     if (!/^https:\/\/www\.youtube\.com\//.test(tab.url || '')) {
       state.context = null;
       return;
@@ -109,6 +114,10 @@ function renderContext() {
     return;
   }
   const entries = [];
+  const twitchEntry = getTwitchContextEntry();
+  if (twitchEntry) {
+    entries.push(twitchEntry);
+  }
   if (state.context.channel && state.context.channel.id) {
     const channelEntryName = state.context.channel.name || state.context.channel.id;
     entries.push({
@@ -137,17 +146,20 @@ function renderContext() {
     const clone = template.content.firstElementChild.cloneNode(true);
     const details = clone.querySelector('.context-details');
     const action = clone.querySelector('.context-action');
-    details.textContent = entry.type === 'channel'
-      ? `Channel: ${entry.name}`
-      : `Playlist: ${entry.name}`;
+    const labels = {
+      channel: { details: 'Channel', subscribed: 'Subscribed', subscribe: 'Subscribe' },
+      playlist: { details: 'Playlist', subscribed: 'Playlist followed', subscribe: 'Follow playlist' },
+      twitch: { details: 'Twitch', subscribed: 'Followed', subscribe: 'Follow on Twitch' }
+    }[entry.type];
+    details.textContent = `${labels.details}: ${entry.name}`;
     const key = makeKey(entry.type, entry.id);
     const subscribed = Boolean(state.subscriptions[key]);
     if (subscribed) {
-      action.textContent = entry.type === 'channel' ? 'Subscribed' : 'Playlist followed';
+      action.textContent = labels.subscribed;
       action.classList.add('subscribed');
       action.disabled = true;
     } else {
-      action.textContent = entry.type === 'channel' ? "Subscribe" : 'Follow playlist';
+      action.textContent = labels.subscribe;
       action.addEventListener('click', async () => {
         await subscribeFromContext(entry);
       });
@@ -218,6 +230,11 @@ function renderSubscriptions() {
       reverseButton.classList.add('hidden');
     }
     const shortsButton = clone.querySelector('.shorts');
+    if (subscription.type === 'twitch') {
+      shortsButton.classList.add('hidden');
+      list.appendChild(clone);
+      return;
+    }
     const shortsIncluded = subscription.includeShorts !== false;
     shortsButton.classList.toggle('active', shortsIncluded);
     shortsButton.title = shortsIncluded
@@ -312,6 +329,10 @@ function selectAutoContextEntry() {
     return null;
   }
   const { context } = state;
+  const twitchEntry = getTwitchContextEntry();
+  if (twitchEntry) {
+    return twitchEntry;
+  }
   if (context.pageType === 'playlist' && context.playlist?.id) {
     return {
       type: 'playlist',
@@ -345,6 +366,36 @@ function selectAutoContextEntry() {
     };
   }
   return null;
+}
+
+const TWITCH_RESERVED_PATHS = new Set([
+  'videos', 'directory', 'settings', 'search', 'downloads', 'jobs', 'p', 'turbo',
+  'subscriptions', 'inventory', 'wallet', 'drops', 'friends', 'messages', 'login', 'signup'
+]);
+
+function getTwitchLoginFromUrl(rawUrl) {
+  let url;
+  try {
+    url = new URL(rawUrl || '');
+  } catch (error) {
+    return null;
+  }
+  if (!/(^|\.)twitch\.tv$/.test(url.hostname)) {
+    return null;
+  }
+  const login = (url.pathname.split('/').filter(Boolean)[0] || '').toLowerCase();
+  if (!/^[a-z0-9_]{2,25}$/.test(login) || TWITCH_RESERVED_PATHS.has(login)) {
+    return null;
+  }
+  return login;
+}
+
+function getTwitchContextEntry() {
+  const login = state.context?.twitch?.login;
+  if (!login) {
+    return null;
+  }
+  return { type: 'twitch', id: login, name: login, channelName: login };
 }
 
 function formatPlaylistDisplayName(playlist, channel) {
@@ -440,7 +491,11 @@ async function runManualCheck() {
 
 function buildMeta(subscription) {
   const parts = [];
-  parts.push(subscription.type === 'channel' ? 'Channel' : 'Playlist');
+  const typeLabels = { channel: 'Channel', playlist: 'Playlist', twitch: 'Twitch' };
+  parts.push(typeLabels[subscription.type] || subscription.type);
+  if (subscription.type === 'twitch' && subscription.isLive) {
+    parts.push('🔴 live');
+  }
   if (subscription.type === 'playlist' && subscription.reverse) {
     parts.push('reversed order');
   }
@@ -450,7 +505,7 @@ function buildMeta(subscription) {
   if (subscription.latestVideoPublishedAt) {
     const relPublished = formatRelative(subscription.latestVideoPublishedAt);
     if (relPublished !== 'unknown') {
-      parts.push(`last video ${relPublished}`);
+      parts.push(`${subscription.type === 'twitch' ? 'last stream' : 'last video'} ${relPublished}`);
     }
   }
   return parts.join(' · ');
@@ -514,6 +569,8 @@ function openSubscriptionTarget(subscription) {
     url = `https://www.youtube.com/channel/${subscription.id}`;
   } else if (subscription.type === 'playlist') {
     url = `https://www.youtube.com/playlist?list=${subscription.id}`;
+  } else if (subscription.type === 'twitch') {
+    url = `https://www.twitch.tv/${subscription.id}`;
   }
   api.tabs.create({ url, active: true });
 }

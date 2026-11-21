@@ -10,10 +10,13 @@ Firefox extension that allows you to manage YouTube subscriptions directly from 
 - Check for updates manually or automatically when the `https://www.youtube.com/` page is visited and opens each new video in a new tab.
 - Displays the number of newly opened videos on the icon's red badge (reset after opening).
 - Clicking on a name in the list directly opens the channel or playlist, with a relative indication of the last published video.
+- Follow Twitch channels (`twitch.tv/<name>` link, `twitch:<name>`, or the `Follow on Twitch` button when the popup is opened on a Twitch channel page): each check opens every new past broadcast (replay), including the replay of a live in progress. The live page itself is never opened.
+- Per-subscription `Shorts` toggle to skip YouTube Shorts.
 - Replaces YouTube's `Subscribe` button (search, channel, video) to add the channel to the extension and displays `Subscribed` when already followed.
 
 ## Notes
 
 - The extension stores subscriptions in `browser.storage.local`; they are not shared with the Python script's `youtube.json` file.
 - Subscription tracking is based on public feeds `https://www.youtube.com/feeds/videos.xml`.
+- Twitch tracking uses Twitch's public GraphQL endpoint (`gql.twitch.tv`) with the twitch.tv web client id; no account or API key is required, but this endpoint is unofficial and may change.
 - The `@channel` handle is automatically resolved to retrieve the channel identifier.

@@ -70,6 +70,112 @@ function formatPlaylistSubscriptionName(playlistName, channelName) {
     return cleanPlaylist || cleanChannel || '';
 }
 
+const TWITCH_GQL_URL = 'https://gql.twitch.tv/gql';
+// Public client id used by the twitch.tv web app; no Twitch account or API key needed.
+const TWITCH_CLIENT_ID = 'kimne78kx3ncx6brgo4mv6wcskpkx';
+const TWITCH_RESERVED_PATHS = new Set([
+    'videos', 'directory', 'settings', 'search', 'downloads', 'jobs', 'p', 'turbo',
+    'subscriptions', 'inventory', 'wallet', 'drops', 'friends', 'messages', 'login', 'signup'
+]);
+
+function looksLikeTwitchLogin(value) {
+    return /^[A-Za-z0-9_]{2,25}$/.test(value);
+}
+
+function parseTwitchLogin(input) {
+    const match = input.match(/^(?:https?:\/\/)?(?:www\.|m\.)?twitch\.tv\/([^/?#]+)/i);
+    if (match) {
+        const login = match[1].toLowerCase();
+        if (TWITCH_RESERVED_PATHS.has(login) || !looksLikeTwitchLogin(login)) {
+            throw new Error('Utilise le lien de la chaîne Twitch (twitch.tv/<nom>)');
+        }
+        return login;
+    }
+    const prefixed = input.match(/^twitch:\s*@?([A-Za-z0-9_]{2,25})$/i);
+    return prefixed ? prefixed[1].toLowerCase() : null;
+}
+
+async function fetchTwitchChannel(login) {
+    const query = `query($login: String!) {
+        user(login: $login) {
+            login
+            displayName
+            stream { id title type createdAt }
+            videos(first: 5, type: ARCHIVE, sort: TIME) {
+                edges { node { id title createdAt } }
+            }
+        }
+    }`;
+    const response = await fetch(TWITCH_GQL_URL, {
+        method: 'POST',
+        headers: {'Client-ID': TWITCH_CLIENT_ID, 'Content-Type': 'application/json'},
+        body: JSON.stringify({query, variables: {login}})
+    });
+    if (!response.ok) {
+        throw new Error(`Impossible de joindre Twitch (${response.status})`);
+    }
+    const payload = await response.json();
+    if (payload.errors?.length) {
+        throw new Error(`Erreur Twitch : ${payload.errors[0].message}`);
+    }
+    const user = payload.data?.user;
+    if (!user) {
+        throw new Error(`Chaîne Twitch introuvable : ${login}`);
+    }
+    const videos = (user.videos?.edges || [])
+        .map((edge) => edge?.node)
+        .filter((node) => node && node.id)
+        .map((node) => ({
+            id: node.id,
+            title: node.title || '',
+            publishedAt: node.createdAt || null,
+            url: `https://www.twitch.tv/videos/${node.id}`
+        }));
+    const stream = user.stream && (!user.stream.type || user.stream.type === 'live') ? user.stream : null;
+    return {
+        login: user.login || login,
+        name: user.displayName || user.login || login,
+        stream,
+        videos
+    };
+}
+
+function latestTwitchActivity(channel, fallback) {
+    const candidates = [channel.stream?.createdAt, channel.videos[0]?.publishedAt, fallback]
+        .filter(Boolean)
+        .map((value) => Date.parse(value))
+        .filter(Number.isFinite);
+    return candidates.length ? new Date(Math.max(...candidates)).toISOString() : null;
+}
+
+async function checkTwitchSubscription(subscription) {
+    const channel = await fetchTwitchChannel(subscription.id);
+    const opened = [];
+
+    // Only replays are opened, never the live page. A live in progress already has its
+    // replay (archive VOD being recorded), so it is opened like any other new replay.
+    const lastKnown = subscription.lastVideoIds || [];
+    for (const video of channel.videos) {
+        if (lastKnown.includes(video.id)) {
+            break;
+        }
+        opened.push(video);
+        await api.tabs.create({url: video.url, active: false});
+    }
+
+    const updated = {
+        ...subscription,
+        key: subscription.key || makeKey('twitch', subscription.id),
+        name: channel.name,
+        channelName: channel.name,
+        isLive: Boolean(channel.stream),
+        lastCheckedAt: Date.now(),
+        lastVideoIds: channel.videos.map((video) => video.id),
+        latestVideoPublishedAt: latestTwitchActivity(channel, subscription.latestVideoPublishedAt)
+    };
+    return {updated, opened};
+}
+
 async function fetchFeed(subscription) {
     const url = subscription.type === 'channel'
         ? `https://www.youtube.com/feeds/videos.xml?channel_id=${subscription.id}`
@@ -145,6 +251,9 @@ async function isShortVideo(video) {
 }
 
 async function checkSubscriptionForUpdates(subscription, actionSource) {
+    if (subscription.type === 'twitch') {
+        return checkTwitchSubscription(subscription);
+    }
     const {videos, name, owner} = await fetchFeed(subscription);
     const latestPublishedAt = videos.length ? videos[0].publishedAt : subscription.latestVideoPublishedAt || null;
 
@@ -270,6 +379,11 @@ async function resolveSubscriptionDetails(input) {
     let working = input.trim();
     if (!working) {
         throw new Error('Lien ou identifiant manquant');
+    }
+
+    const twitchLogin = parseTwitchLogin(working);
+    if (twitchLogin) {
+        return {type: 'twitch', id: twitchLogin};
     }
 
     let url;
@@ -414,6 +528,29 @@ async function subscribe(details) {
         return {alreadySubscribed: true, subscription: subscriptions[key]};
     }
 
+    if (details.type === 'twitch') {
+        const login = String(details.id).toLowerCase();
+        const twitchKey = makeKey('twitch', login);
+        if (subscriptions[twitchKey]) {
+            return {alreadySubscribed: true, subscription: subscriptions[twitchKey]};
+        }
+        const channel = await fetchTwitchChannel(login);
+        // Nothing is opened at subscription time: existing replays count as seen.
+        subscriptions[twitchKey] = {
+            key: twitchKey,
+            id: channel.login,
+            type: 'twitch',
+            name: channel.name,
+            channelName: channel.name,
+            isLive: Boolean(channel.stream),
+            lastVideoIds: channel.videos.map((video) => video.id),
+            lastCheckedAt: Date.now(),
+            latestVideoPublishedAt: latestTwitchActivity(channel, null)
+        };
+        await saveSubscriptions(subscriptions);
+        return {alreadySubscribed: false, subscription: subscriptions[twitchKey]};
+    }
+
     let name = details.name || details.title || details.handle || details.id;
     let channelName = details.channelName || null;
     try {
@@ -448,7 +585,8 @@ async function subscribe(details) {
 
 async function unsubscribe(details) {
     const subscriptions = await getSubscriptions();
-    const key = makeKey(details.type, details.id);
+    const id = details.type === 'twitch' ? String(details.id).toLowerCase() : details.id;
+    const key = makeKey(details.type, id);
     if (!subscriptions[key]) {
         return {removed: false};
     }

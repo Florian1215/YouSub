@@ -2,7 +2,7 @@
   "manifest_version": 2,
   "name": "YouTube Subscriptions Manager",
   "version": "1.1.2",
-  "description": "Manage your YouTube subscriptions directly in Firefox and automatically open new videos.",
+  "description": "Manage your YouTube and Twitch subscriptions directly in Firefox and automatically open new videos, replays and lives.",
   "browser_specific_settings": {
     "gecko": {
       "id": "{e6a398e0-72d7-4e99-96a6-d01172945119}",
@@ -31,7 +31,8 @@
     "storage",
     "tabs",
     "activeTab",
-    "https://www.youtube.com/*"
+    "https://www.youtube.com/*",
+    "https://gql.twitch.tv/*"
   ],
   "content_scripts": [
     {
